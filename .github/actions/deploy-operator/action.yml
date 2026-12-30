@@ -1,5 +1,5 @@
 name: Deploy the CNPG Operator
-description: Deploys the CNPG Operator to a Kubernetes cluster
+description: Deploys the CNPG Operator chart of this checkout to a Kubernetes cluster
 inputs:
   namespace:
     description: 'The name of the namespace where the operator will be deployed'
@@ -18,11 +18,12 @@ runs:
         NAMESPACE: ${{ inputs.namespace }}
         CLUSTER_WIDE: ${{ inputs.cluster-wide }}
       run: |
-        helm repo add cnpg https://cloudnative-pg.github.io/charts
+        # Test the operator that this fork releases, not the latest upstream release.
+        helm dependency update ./charts/cloudnative-pg
         helm upgrade \
           --install \
           --namespace $NAMESPACE \
           --create-namespace \
           --set config.clusterWide=$CLUSTER_WIDE \
           --wait \
-          cnpg cnpg/cloudnative-pg
+          cnpg ./charts/cloudnative-pg
