@@ -2,6 +2,40 @@ apiVersion: v1
 entries:
   cloudnative-pg:
   - apiVersion: v2
+    appVersion: 1.30.3-fz.14.1
+    created: "2026-12-31T10:24:40.837066137Z"
+    dependencies:
+    - alias: monitoring
+      condition: monitoring.grafanaDashboard.create
+      name: cluster
+      repository: https://cloudnative-pg.github.io/grafana-dashboards
+      version: "0.0"
+    description: CloudNativePG Operator Helm Chart
+    digest: 02b97a972cc19b8189b21a6399e531b104f64adee669ad7bdfd241a30222e41e
+    home: https://cloudnative-pg.io
+    icon: https://raw.githubusercontent.com/cloudnative-pg/artwork/main/cloudnativepg-logo.svg
+    keywords:
+    - operator
+    - controller
+    - postgresql
+    - postgres
+    - database
+    kubeVersion: '>=1.29.0-0'
+    maintainers:
+    - email: p.scorsolini@gmail.com
+      name: phisco
+    - email: marco.nenciarini@enterprisedb.com
+      name: mnencia
+    - email: gabriele.bartolini@enterprisedb.com
+      name: gbartolini
+    name: cloudnative-pg
+    sources:
+    - https://github.com/cloudnative-pg/charts
+    type: application
+    urls:
+    - https://github.com/fluxzero-io/cloudnative-pg-charts/releases/download/cloudnative-pg-v0.29.2-fz.2/cloudnative-pg-0.29.2-fz.2.tgz
+    version: 0.29.2-fz.2
+  - apiVersion: v2
     appVersion: 1.30.2-fz.11.1
     created: "2026-11-19T08:15:42.422102396Z"
     dependencies:
@@ -2086,4 +2120,4 @@ entries:
     urls:
     - https://github.com/cloudnative-pg/charts/releases/download/plugin-barman-cloud-v0.1.0/plugin-barman-cloud-0.1.0.tgz
     version: 0.1.0
-generated: "2026-11-19T08:15:42.415419327Z"
+generated: "2026-12-31T10:24:40.829970165Z"
