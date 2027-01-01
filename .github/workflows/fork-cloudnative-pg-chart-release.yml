@@ -21,10 +21,6 @@ on:
         description: "Upstream chart release tag. Empty selects the newest chart compatible with the operator version."
         required: false
         default: ""
-      chart_suffix:
-        description: "Chart suffix, for example fz.1. Empty derives it from the operator tag or next free fz.N."
-        required: false
-        default: ""
       target_branch:
         description: "Fork branch to release from"
         required: true
@@ -143,7 +139,6 @@ jobs:
           INPUT_OPERATOR_IMAGE_TAG: ${{ inputs.operator_image_tag || '' }}
           INPUT_OPERATOR_UPSTREAM_VERSION: ${{ inputs.operator_upstream_version || '' }}
           INPUT_UPSTREAM_CHART_TAG: ${{ inputs.upstream_chart_tag || '' }}
-          INPUT_CHART_SUFFIX: ${{ inputs.chart_suffix || '' }}
         run: |
           set -euo pipefail
 
@@ -151,15 +146,15 @@ jobs:
           operator_image_tag="${INPUT_OPERATOR_IMAGE_TAG}"
           operator_upstream_version="${INPUT_OPERATOR_UPSTREAM_VERSION#v}"
           upstream_chart_tag="${INPUT_UPSTREAM_CHART_TAG}"
-          chart_suffix="${INPUT_CHART_SUFFIX}"
           operator_image_repository="${OPERATOR_IMAGE_REPOSITORY}"
 
           git remote add upstream "https://github.com/${UPSTREAM_CHARTS_REPOSITORY}.git" || true
-          git fetch --tags upstream
+          git fetch --no-tags upstream 'refs/tags/cloudnative-pg-v*:refs/tags/cloudnative-pg-v*'
 
           if [[ -z "${operator_ref}" ]]; then
             operator_ref="$(gh release list \
               --repo "${OPERATOR_REPOSITORY}" \
+              --exclude-drafts --exclude-pre-releases \
               --json tagName,publishedAt \
               --limit 250 \
               --jq 'map(select(.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+-fz\\.[0-9]+\\.[0-9]+$"))) | sort_by(.publishedAt) | last.tagName')"
@@ -194,16 +189,6 @@ jobs:
             [[ "${newest}" == "${operator_upstream_version}" ]]
           }
 
-          current_chart_version="$(awk -F': *' '$1 == "version" { gsub(/"/, "", $2); print $2; exit }' charts/cloudnative-pg/Chart.yaml)"
-          current_upstream_chart_version="${current_chart_version%%-fz.*}"
-          current_app_version="$(awk -F': *' '$1 == "appVersion" { gsub(/"/, "", $2); print $2; exit }' charts/cloudnative-pg/Chart.yaml)"
-
-          if [[ "${current_app_version}" == "${operator_image_tag}" ]]; then
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "Chart ${current_chart_version} already uses operator ${operator_image_tag}." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
           if [[ -n "${upstream_chart_tag}" ]]; then
             if [[ ! "${upstream_chart_tag}" =~ ^cloudnative-pg-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
               echo "::error::Expected a stable upstream chart tag, got '${upstream_chart_tag}'."
@@ -235,31 +220,14 @@ jobs:
           fi
 
           upstream_chart_version="${upstream_chart_tag#cloudnative-pg-v}"
-          highest_chart_version="$(printf '%s\n%s\n' "${current_upstream_chart_version}" "${upstream_chart_version}" | sort -V | tail -n 1)"
-          if [[ "${upstream_chart_version}" != "${highest_chart_version}" ]]; then
+          chart_version="$(yq -o=json charts/cloudnative-pg/Chart.yaml \
+            | python3 .github/scripts/chart_version.py "${upstream_chart_version}" "${operator_image_tag}")"
+          if [[ -z "${chart_version}" ]]; then
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "Refusing to move chart base backwards from ${current_upstream_chart_version} to ${upstream_chart_version}." >> "$GITHUB_STEP_SUMMARY"
+            echo "Chart already uses ${upstream_chart_tag} and operator ${operator_image_tag}." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
-          if [[ -z "${chart_suffix}" ]]; then
-            existing_suffixes="$(gh release list \
-              --repo "${GITHUB_REPOSITORY}" \
-              --json tagName \
-              --limit 250 \
-              --jq ".[] | .tagName | select(startswith(\"cloudnative-pg-v${upstream_chart_version}-fz.\"))" || true)"
-            max=0
-            while IFS= read -r release_tag; do
-              [[ -z "${release_tag}" ]] && continue
-              suffix_number="${release_tag##*-fz.}"
-              if [[ "${suffix_number}" =~ ^[0-9]+$ && "${suffix_number}" -gt "${max}" ]]; then
-                max="${suffix_number}"
-              fi
-            done <<< "${existing_suffixes}"
-            chart_suffix="fz.$((max + 1))"
-          fi
-
-          chart_version="${upstream_chart_version}-${chart_suffix}"
           release_branch="automation/cloudnative-pg-chart-v${chart_version}"
 
           {
@@ -340,12 +308,15 @@ jobs:
         if: steps.release.outputs.ready == 'true'
         env:
           CHART_VERSION: ${{ steps.release.outputs.chart_version }}
+          UPSTREAM_CHART_VERSION: ${{ steps.release.outputs.upstream_chart_version }}
           APP_VERSION: ${{ steps.release.outputs.operator_image_tag }}
           OPERATOR_IMAGE_REPOSITORY_RESOLVED: ${{ steps.release.outputs.operator_image_repository }}
         run: |
           set -euo pipefail
 
-          perl -0pi -e 's/^version: ".*"$/version: "'"${CHART_VERSION}"'"/m; s/^appVersion: ".*"$/appVersion: "'"${APP_VERSION}"'"/m' \
+          yq -i '.version = strenv(CHART_VERSION) |
+            .appVersion = strenv(APP_VERSION) |
+            .annotations."fluxzero.io/upstream-chart-version" = strenv(UPSTREAM_CHART_VERSION)' \
             charts/cloudnative-pg/Chart.yaml
 
           perl -0pi -e 's#(^image:\n\s+repository: ).*$#${1}'"${OPERATOR_IMAGE_REPOSITORY_RESOLVED}"'#m' \
@@ -399,7 +370,7 @@ jobs:
             exit 0
           fi
 
-          git commit -m "chore: release cloudnative-pg chart v${CHART_VERSION}" \
+          git commit -m "chore(release): publish cloudnative-pg chart v${CHART_VERSION}" \
             -m "Operator ref: ${OPERATOR_REF}"
           echo "changed=true" >> "$GITHUB_OUTPUT"
 
@@ -517,5 +488,5 @@ jobs:
               --watch \
               --fail-fast \
               --interval 10
-            gh pr merge "${pr_number}" --repo "${GITHUB_REPOSITORY}" --merge
+            gh pr merge "${pr_number}" --repo "${GITHUB_REPOSITORY}" --merge --match-head-commit "$(git rev-parse HEAD)"
           fi
