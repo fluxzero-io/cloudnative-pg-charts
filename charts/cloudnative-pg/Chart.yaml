@@ -22,12 +22,12 @@ description: CloudNativePG Operator Helm Chart
 kubeVersion: ">=1.29.0-0"
 icon: https://raw.githubusercontent.com/cloudnative-pg/artwork/main/icon/color/cloudnativepg-icon-color.svg
 type: application
-version: "0.30.0-fz.1"
+version: "1.0.0"
 # This is the version number of the application being deployed. This version number should be
 # incremented each time you make changes to the application. Versions are not expected to
 # follow Semantic Versioning, they should reflect the version the application is using.
 # It is recommended to use it with quotes.
-appVersion: "1.31.0-fz.15.1"
+appVersion: "1.31.0-fz.16.1"
 sources:
   - https://github.com/cloudnative-pg/charts
 keywords:
@@ -50,3 +50,5 @@ dependencies:
     condition: monitoring.grafanaDashboard.create
     version: "0.0"
     repository: https://cloudnative-pg.github.io/grafana-dashboards
+annotations:
+  fluxzero.io/upstream-chart-version: 0.30.0
