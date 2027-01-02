@@ -37,9 +37,8 @@ concurrency:
 env:
   CHART_PATH: ${{ github.event.inputs.chart_path || 'charts/cloudnative-pg' }}
   EXPECTED_CHART_VERSION: ${{ github.event.inputs.expected_chart_version || '' }}
-  TARGET_BRANCH: ${{ github.event.inputs.target_branch || github.ref_name || 'main' }}
+  SOURCE_REF: ${{ github.event.inputs.target_branch || github.sha }}
   PUBLISH_PAGES: ${{ github.event_name == 'push' || github.event.inputs.publish_pages == 'true' }}
-  INFRA_REPOSITORY: fluxzero-io/flux-host-infra-exoscale
 
 defaults:
   run:
@@ -53,7 +52,7 @@ jobs:
       - name: Checkout chart fork
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
-          ref: ${{ env.TARGET_BRANCH }}
+          ref: ${{ env.SOURCE_REF }}
           fetch-depth: 0
 
       - name: Configure git
@@ -87,9 +86,13 @@ jobs:
           fi
 
           release_tag="${chart_name}-v${chart_version}"
+          if [[ "${CHART_PATH}" == charts/cloudnative-pg && "${chart_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            release_tag="v${chart_version}"
+          fi
           package_name="${chart_name}-${chart_version}.tgz"
 
           {
+            echo "commit=$(git rev-parse HEAD)"
             echo "name=${chart_name}"
             echo "version=${chart_version}"
             echo "app_version=${app_version}"
@@ -123,14 +126,22 @@ jobs:
       - name: Package chart
         id: package
         env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.chart.outputs.release_tag }}
           PACKAGE_NAME: ${{ steps.chart.outputs.package_name }}
         run: |
           set -euo pipefail
 
           mkdir -p .cr-release-packages
-          helm package "${CHART_PATH}" --destination .cr-release-packages
-
           package_path=".cr-release-packages/${PACKAGE_NAME}"
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            # A retry must reuse the indexed bytes, including the archive timestamp.
+            test "$(git rev-parse "${RELEASE_TAG}^{commit}")" = "$(git rev-parse HEAD)"
+            gh release download "${RELEASE_TAG}" -p "${PACKAGE_NAME}" -D .cr-release-packages
+            echo "existing=true" >> "$GITHUB_OUTPUT"
+          else
+            helm package "${CHART_PATH}" --destination .cr-release-packages
+          fi
           if [[ ! -f "${package_path}" ]]; then
             echo "::error::Expected package ${package_path} was not created."
             exit 1
@@ -144,7 +155,9 @@ jobs:
           } >> "${GITHUB_OUTPUT}"
 
       - name: Publish GitHub release
+        if: steps.package.outputs.existing != 'true'
         env:
+          SOURCE_COMMIT: ${{ steps.chart.outputs.commit }}
           GH_TOKEN: ${{ github.token }}
           CHART_NAME: ${{ steps.chart.outputs.name }}
           CHART_VERSION: ${{ steps.chart.outputs.version }}
@@ -162,22 +175,19 @@ jobs:
           - Chart: \`${CHART_NAME}\`
           - Chart version: \`${CHART_VERSION}\`
           - App version: \`${APP_VERSION}\`
-          - Source: \`${GITHUB_REPOSITORY}@${GITHUB_SHA}\`
+          - Source: \`${GITHUB_REPOSITORY}@${SOURCE_COMMIT}\`
           - Package SHA256: \`${PACKAGE_SHA256}\`
           EOF
 
-          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
-            gh release upload "${RELEASE_TAG}" "${PACKAGE_PATH}" --clobber
-            gh release edit "${RELEASE_TAG}" \
-              --target "${GITHUB_SHA}" \
-              --title "${RELEASE_TAG}" \
-              --notes-file "${notes_file}"
-          else
-            gh release create "${RELEASE_TAG}" "${PACKAGE_PATH}" \
-              --target "${GITHUB_SHA}" \
-              --title "${RELEASE_TAG}" \
-              --notes-file "${notes_file}"
+          # Helm downloads from GitHub. Keep the release out of stable catalogs until the pull succeeds.
+          flags=()
+          if [[ "${RELEASE_TAG}" == v* && "${CHART_PATH}" == charts/cloudnative-pg ]]; then
+            flags+=(--prerelease)
           fi
+          gh release create "${RELEASE_TAG}" "${PACKAGE_PATH}" "${flags[@]}" \
+            --target "${SOURCE_COMMIT}" \
+            --title "${RELEASE_TAG}" \
+            --notes-file "${notes_file}"
 
       - name: Checkout GitHub Pages branch
         if: env.PUBLISH_PAGES == 'true'
@@ -237,6 +247,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CHART_NAME: ${{ steps.chart.outputs.name }}
           CHART_VERSION: ${{ steps.chart.outputs.version }}
+          PACKAGE_PATH: ${{ steps.package.outputs.path }}
         run: |
           set -euo pipefail
 
@@ -259,7 +270,8 @@ jobs:
             elif helm pull "${CHART_NAME}" \
               --repo "${pages_url}" \
               --version "${CHART_VERSION}" \
-              --destination "${published_chart_dir}"; then
+              --destination "${published_chart_dir}" && \
+              cmp "${PACKAGE_PATH}" "${published_chart_dir}/${PACKAGE_PATH##*/}"; then
               exit 0
             else
               echo "Published index contains ${CHART_VERSION}, but the chart package is not pullable yet."
@@ -273,25 +285,9 @@ jobs:
           echo "::error::Published Helm repository did not expose ${CHART_NAME} ${CHART_VERSION} in time."
           exit 1
 
-      - name: Create infra update app token
-        id: infra-update-token
-        if: env.PUBLISH_PAGES == 'true' && env.CHART_PATH == 'charts/cloudnative-pg'
-        uses: actions/create-github-app-token@v3
-        with:
-          client-id: ${{ secrets.FLUXZERO_BOT_CLIENT_ID }}
-          private-key: ${{ secrets.FLUXZERO_BOT_PRIVATE_KEY }}
-          owner: fluxzero-io
-          repositories: flux-host-infra-exoscale
-          permission-actions: write
-          permission-contents: read
-
-      - name: Dispatch infra update
-        if: env.PUBLISH_PAGES == 'true' && env.CHART_PATH == 'charts/cloudnative-pg'
+      - name: Mark the verified operator chart as stable
+        if: env.PUBLISH_PAGES == 'true' && env.CHART_PATH == 'charts/cloudnative-pg' && startsWith(steps.chart.outputs.release_tag, 'v')
         env:
-          GH_TOKEN: ${{ steps.infra-update-token.outputs.token }}
-        run: |
-          set -euo pipefail
-
-          gh workflow run update-flux-runtime-images.yml \
-            --repo "${INFRA_REPOSITORY}" \
-            --ref main
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.chart.outputs.release_tag }}
+        run: gh release edit "${RELEASE_TAG}" --prerelease=false
